@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Prism Shift</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body { height: 100vh; height: 100dvh; overflow: hidden; font-family: system-ui, sans-serif; color: #eef4ff; user-select: none;
+    background: radial-gradient(ellipse at 80% 0%, #3a1654, transparent 60%), radial-gradient(ellipse at 0% 100%, #0b3551, transparent 55%), #070914; }
+  #app { height: 100%; max-width: 900px; margin: 0 auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  header, .bar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; justify-content: center; }
+  header { justify-content: space-between; }
+  h1 { font-size: 1.3rem; letter-spacing: .3em; text-transform: uppercase; color: var(--c); text-shadow: 0 0 20px var(--c); }
+  .info { font-size: .82rem; color: #a9b7d6; }
+  .info b { color: #fff; margin-right: 10px; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); touch-action: manipulation; border-radius: 16px; cursor: pointer; box-shadow: 0 0 45px -10px var(--c); }
+  button { font: inherit; font-weight: 700; font-size: .85rem; padding: 9px 14px; border-radius: 11px; border: 1px solid #ffffff2b; background: #ffffff12; color: #eef4ff; cursor: pointer; }
+  button.primary { background: var(--c); color: #070914; border-color: transparent; }
+  button:disabled { opacity: .35; cursor: default; }
+  #msg { text-align: center; font-size: .8rem; color: #93a5c8; min-height: 2.4em; }
+  #overlay { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: #05071199; backdrop-filter: blur(6px); }
+  #overlay[hidden] { display: none; }
+  .modal { width: min(390px, 100%); max-height: 92vh; overflow: auto; text-align: center; padding: 24px; border-radius: 22px; background: #131a33; border: 1px solid #ffffff22; box-shadow: 0 0 60px -10px var(--c); }
+  .modal p { color: #b7c5e2; line-height: 1.55; font-size: .92rem; margin: 10px 0 14px; }
+  .modal button { margin: 4px; }
+  .stars { font-size: 2.6rem; color: #ffd166; letter-spacing: 6px; }
+  .levels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 12px 0; }
+  .levels small { display: block; color: #ffd166; font-size: .6rem; min-height: .8rem; }
+</style>
+</head>
+<body style="--c:#5ef2ff">
+<div id="app">
+  <header><h1>Prism Shift</h1><div class="info">Level <b id="sLevel"></b>Crystals <b id="sGems"></b>Moves <b id="sMoves"></b></div></header>
+  <div id="stage"><canvas id="game" aria-label="Laser mirror puzzle"></canvas></div>
+  <div id="msg" role="status"></div>
+  <div class="bar">
+    <button id="bLevels">☰ Levels</button><button id="bUndo">↶ Undo</button><button id="bHint">💡 Hint</button>
+    <button id="bRestart">↻ Restart</button><button id="bSound">🔊</button>
+  </div>
+</div>
+<div id="overlay"><div class="modal" id="modal"></div></div>
+<script>
+/* ---------- Puzzle logic (no DOM) ---------- */
+// cols, rows, turns per beam, splitters, crystals, decoy mirrors, walls
+const LEVELS = [
+  [5,5,2,0,2,0,0,'First Light','#5ef2ff','Tap a mirror to turn it. Light every crystal.'],
+  [6,6,3,0,3,1,2,'Corners','#6fffb0','Some mirrors are decoys and are not needed.'],
+  [6,7,4,0,3,3,3,'Zigzag','#c6ff6a','Follow the beam and fix one bend at a time.'],
+  [7,7,4,0,4,4,4,'Crossroads','#ffe066','Beams can cross each other.'],
+  [7,8,3,1,4,3,4,'Split','#ffae5e','A ringed mirror splits light: straight on AND reflected.'],
+  [7,8,4,1,5,5,5,'Twin Paths','#ff7a8a','Both branches matter.'],
+  [8,8,4,1,6,7,6,'Hall of Mirrors','#ff7ad9','Many mirrors, few that count.'],
+  [8,9,3,2,6,6,6,'Triple Beam','#c58bff','Two splitters, three beams.'],
+  [8,10,4,2,7,8,7,'Spectrum','#8f9bff','Work outward from the source.'],
+  [9,10,4,2,8,10,8,'Grand Prism','#ffffff','The final light show.']
+];
+const DIRS = [[1,0],[0,1],[-1,0],[0,-1]];          // right, down, left, up
+const bounce = (d, m) => m === 0 ? [3,2,1,0][d] : [1,0,3,2][d];   // 0 is "/", 1 is "\"
+
+function rng(a) { return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+// Follow the light and return every segment and every crystal it touches
+function trace(p) {
+  const segs = [], lit = new Set(), seen = new Set(), queue = [[-1, p.sy, 0]];
+  while (queue.length) {
+    let [x, y, d] = queue.pop();
+    for (;;) {
+      const nx = x + DIRS[d][0], ny = y + DIRS[d][1];
+      if (nx < 0 || ny < 0 || nx >= p.w || ny >= p.h) { segs.push([x, y, x + DIRS[d][0]*.5, y + DIRS[d][1]*.5]); break; }
+      const k = ny * p.w + nx, c = p.cells[k];
+      if (c && c.type === 'wall') { segs.push([x, y, x + DIRS[d][0]*.5, y + DIRS[d][1]*.5]); break; }
+      segs.push([x, y, nx, ny]); x = nx; y = ny;
+      if (seen.has(k*4 + d)) break;
+      seen.add(k*4 + d);
+      if (!c) continue;
+      if (c.type === 'gem') lit.add(k);
+      else { if (c.type === 'split') queue.push([x, y, d]); d = bounce(d, c.m); }
+    }
+  }
+  return {segs, lit};
+}
+
+// Build the solved puzzle first (so it is always solvable), then scramble it
+function makeLevel(n) {
+  const [w, h, turns, splits, gems, decoys, walls] = LEVELS[n];
+  const rand = rng(9000 + n * 131), int = k => Math.floor(rand() * k);
+  for (let attempt = 0; attempt < 200000; attempt++) {
+    const cells = Array(w * h).fill(null), path = new Set(), sy = int(h);
+    const beams = [{x: -1, y: sy, d: 0}], straight = [[], [], []];
+    let left = splits, ok = true;
+    for (let b = 0; ok && b < beams.length; b++) {
+      let {x, y, d} = beams[b];
+      for (let t = 0; ok && t <= turns; t++) {
+        const len = 1 + int(4), run = [];
+        for (let i = 0; i < len; i++) {
+          x += DIRS[d][0]; y += DIRS[d][1];
+          const k = y * w + x;
+          if (x < 0 || y < 0 || x >= w || y >= h || cells[k]) { ok = false; break; }
+          run.push(k);
+        }
+        if (!ok) break;
+        const end = run[run.length - 1];
+        if (t < turns) {
+          if (path.has(end)) { ok = false; break; }
+          const m = int(2), isSplit = left > 0 && t === 1;
+          cells[end] = {type: isSplit ? 'split' : 'mirror', m, sol: m};
+          if (isSplit) { left--; beams.push({x, y, d}); }
+          d = bounce(d, m); path.add(end); run.pop();
+        }
+        run.forEach(k => { path.add(k); straight[b].push(k); });
+      }
+    }
+    if (!ok || left) continue;
+    const spots = [];
+    const add = k => { if (k !== undefined && !cells[k]) { cells[k] = {type: 'gem'}; spots.push(k); } };
+    beams.forEach((_, b) => add(straight[b][straight[b].length - 1]));     // one at the end of each beam
+    const rest = straight.flat();
+    while (spots.length < gems && rest.length) add(rest.splice(int(rest.length), 1)[0]);
+    if (spots.length < gems) continue;
+    const empty = () => cells.map((c, k) => c || path.has(k) ? -1 : k).filter(k => k >= 0);
+    for (const [type, count] of [['mirror', decoys], ['wall', walls]])
+      for (let i = 0; i < count; i++) { const e = empty(); if (e.length) cells[e[int(e.length)]] = type === 'wall' ? {type} : {type, m: int(2), sol: null}; }
+    const p = {w, h, sy, cells};
+    const real = cells.filter(c => c && c.sol != null);
+    for (let s = 0; s < 100; s++) {
+      real.forEach(c => c.m = rand() < .65 ? 1 - c.sol : c.sol);
+      const par = real.filter(c => c.m !== c.sol).length;
+      if (par >= Math.ceil(real.length / 2) && trace(p).lit.size < gems) return {...p, gems, par};
+    }
+  }
+  throw new Error('No puzzle for level ' + (n + 1));
+}
+
+/* ---------- Game ---------- */
+if (typeof document !== 'undefined') (() => {
+  const $ = id => document.getElementById(id), canvas = $('game'), g = canvas.getContext('2d'), stage = $('stage');
+  let save = {unlocked: 0, stars: []};
+  try { save = {...save, ...JSON.parse(localStorage.getItem('prismShift'))}; } catch (e) {}
+  let n = save.unlocked, p, light, history, moves, hints, done = false, S = 60, cursor = -1, sparks = [], spin = {};
+  let audio, muted = false;
+  function beep(f, len = .15, delay = 0) {
+    if (muted) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume();
+      const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime + delay;
+      o.frequency.value = f; v.gain.setValueAtTime(.12, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
+      o.connect(v).connect(audio.destination); o.start(t); o.stop(t + len);
+    } catch (e) {}
+  }
+  function fit() {
+    if (!p) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    S = Math.min(stage.clientWidth / (p.w + 1), stage.clientHeight / (p.h + .4));
+    const cw = S * (p.w + 1), ch = S * (p.h + .4);
+    canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+    canvas.width = cw * dpr; canvas.height = ch * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  const X = x => (x + 1.25) * S - S * .0, Y = y => (y + .7) * S;   // cell centre on screen
+  function hud() {
+    $('sLevel').textContent = n + 1 + '/' + LEVELS.length;
+    $('sGems').textContent = light.lit.size + '/' + p.gems;
+    $('sMoves').textContent = moves + ' (par ' + p.par + ')';
+    $('bUndo').disabled = !history.length;
+  }
+  function modal(html, buttons) {
+    $('modal').innerHTML = html;
+    for (const [label, fn, primary] of buttons) {
+      const b = document.createElement('button'); b.textContent = label; if (primary) b.className = 'primary';
+      b.onclick = fn; $('modal').appendChild(b);
+    }
+    $('overlay').hidden = false;
+  }
+  const close = () => { $('overlay').hidden = true; document.activeElement.blur(); };
+  function load(i) {
+    n = i; p = makeLevel(n); history = []; moves = 0; hints = 0; done = false; cursor = -1; sparks = []; spin = {};
+    light = trace(p);
+    document.body.style.setProperty('--c', LEVELS[n][8]);
+    $('msg').textContent = LEVELS[n][9];
+    fit(); hud(); close();
+  }
+  function menu() {
+    modal(`<h2>Choose a level</h2><div class="levels">${LEVELS.map((L, i) =>
+      `<button data-i="${i}" ${i > save.unlocked ? 'disabled' : ''}>${i > save.unlocked ? '🔒' : i + 1}<small>${'★'.repeat(save.stars[i] || 0)}</small></button>`).join('')}</div>`,
+      [['Close', close]]);
+    $('modal').querySelectorAll('[data-i]').forEach(b => b.onclick = () => load(+b.dataset.i));
+  }
+  function turn(k, undo) {
+    const c = p.cells[k];
+    if (done || !c || c.m === undefined) return;
+    c.m = 1 - c.m; spin[k] = 1;
+    if (undo) moves--; else { moves++; history.push(k); }
+    const before = light.lit.size; light = trace(p);
+    beep(light.lit.size > before ? 660 + light.lit.size * 90 : 320, .12);
+    for (const j of light.lit) burst(j % p.w, Math.floor(j / p.w), 3);
+    hud();
+    if (light.lit.size === p.gems) win();
+  }
+  function win() {
+    done = true;
+    const stars = Math.max(1, (moves <= p.par ? 3 : moves <= p.par * 2 ? 2 : 1) - hints);
+    save.stars[n] = Math.max(stars, save.stars[n] || 0);
+    save.unlocked = Math.max(save.unlocked, Math.min(n + 1, LEVELS.length - 1));
+    try { localStorage.setItem('prismShift', JSON.stringify(save)); } catch (e) {}
+    [523, 659, 784, 1047].forEach((f, i) => beep(f, .35, i * .12));
+    for (const j of light.lit) burst(j % p.w, Math.floor(j / p.w), 30);
+    const last = n === LEVELS.length - 1, level = n;
+    setTimeout(() => {
+      if (!done || n !== level) return;
+      modal(`<div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div><h2>${last ? 'All light restored!' : 'Brilliant!'}</h2><p>${moves} moves · par ${p.par}</p>`,
+        [['↻ Replay', () => load(n)], last ? ['☰ Levels', menu, true] : ['Next level ▶', () => load(n + 1), true]]);
+    }, 1100);
+  }
+  function burst(x, y, count) {
+    for (let i = 0; i < count; i++) { const a = Math.random() * 7, v = .5 + Math.random() * 2.5;
+      sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1}); }
+  }
+  canvas.addEventListener('pointerdown', e => {
+    const r = canvas.getBoundingClientRect();
+    const x = Math.round((e.clientX - r.left) / S - 1.25), y = Math.round((e.clientY - r.top) / S - .7);
+    if (x >= 0 && y >= 0 && x < p.w && y < p.h) { cursor = -1; turn(y * p.w + x); }
+  });
+  addEventListener('keydown', e => {
+    if (!$('overlay').hidden) return;
+    const step = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[e.key];
+    if (step) {
+      e.preventDefault();
+      const c = cursor < 0 ? 0 : cursor;
+      const x = Math.max(0, Math.min(p.w - 1, c % p.w + step[0])), y = Math.max(0, Math.min(p.h - 1, Math.floor(c / p.w) + step[1]));
+      cursor = y * p.w + x;
+    } else if ((e.key === ' ' || e.key === 'Enter') && cursor >= 0) { e.preventDefault(); turn(cursor); }
+  });
+  $('bLevels').onclick = menu;
+  $('bRestart').onclick = () => load(n);
+  $('bUndo').onclick = () => { if (history.length && !done) turn(history.pop(), true); };
+  $('bHint').onclick = () => {
+    const k = p.cells.findIndex(c => c && c.sol != null && c.m !== c.sol);
+    if (done || k < 0) return;
+    hints++; cursor = k; turn(k); $('msg').textContent = 'Hint: turned one mirror the right way (costs a star).';
+  };
+  $('bSound').onclick = () => { muted = !muted; $('bSound').textContent = muted ? '🔇' : '🔊'; };
+  addEventListener('resize', () => requestAnimationFrame(fit));
+
+  function line(x1, y1, x2, y2, width, color, glow) {
+    g.lineWidth = width; g.strokeStyle = color; g.shadowColor = color; g.shadowBlur = glow || 0;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.shadowBlur = 0;
+  }
+  function box(x, y, s, fill) { g.fillStyle = fill; g.beginPath(); if (g.roundRect) g.roundRect(x - s/2, y - s/2, s, s, s * .18); else g.rect(x - s/2, y - s/2, s, s); g.fill(); }
+  let last = performance.now();
+  function draw(now) {
+    const dt = Math.min((now - last) / 1000, .05), t = now / 1000, col = LEVELS[n][8]; last = now;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#0c1027'; g.fillRect(0, 0, S * (p.w + 1), S * (p.h + .4));
+    for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) box(X(x), Y(y), S * .92, '#ffffff09');
+    g.lineCap = 'round';
+    for (const [a, b, c, d] of light.segs) {
+      line(X(a), Y(b), X(c), Y(d), S * .12, col + 'aa', 22);
+      line(X(a), Y(b), X(c), Y(d), S * .035, '#fff');
+      g.setLineDash([S * .08, S * .42]); g.lineDashOffset = -t * S * 1.6;
+      line(X(a), Y(b), X(c), Y(d), S * .09, '#ffffffbb'); g.setLineDash([]);
+    }
+    p.cells.forEach((c, k) => {
+      if (!c) return;
+      const x = X(k % p.w), y = Y(Math.floor(k / p.w));
+      if (c.type === 'wall') { box(x, y, S * .8, '#323a63'); box(x, y, S * .56, '#232a4d'); }
+      else if (c.type === 'gem') {
+        const on = light.lit.has(k), r = S * (on ? .27 + Math.sin(t * 5 + k) * .03 : .22);
+        g.shadowColor = col; g.shadowBlur = on ? 35 : 0;
+        g.fillStyle = on ? col : '#3b4470'; g.strokeStyle = on ? '#fff' : '#8a96c8'; g.lineWidth = 2;
+        g.beginPath();
+        for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 - Math.PI / 2; g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+        g.closePath(); g.fill(); g.stroke(); g.shadowBlur = 0;
+      } else {
+        spin[k] = Math.max(0, (spin[k] || 0) - dt * 6);
+        g.save(); g.translate(x, y);
+        box(0, 0, S * .8, '#ffffff14');
+        if (c.type === 'split') { g.strokeStyle = '#ffd166'; g.lineWidth = 2; g.beginPath(); g.arc(0, 0, S * .36, 0, 7); g.stroke(); }
+        g.rotate((c.m ? 1 : -1) * Math.PI / 4 - spin[k] * Math.PI / 2);
+        line(-S * .34, 0, S * .34, 0, S * .11, c.type === 'split' ? '#ffd166' : '#b9d4ff', 10);
+        line(-S * .3, -S * .02, S * .3, -S * .02, S * .025, '#fff');
+        g.restore();
+      }
+    });
+    const sx = X(-.72), sy = Y(p.sy);                 // laser emitter
+    box(sx, sy, S * .5, col); g.fillStyle = '#fff'; g.beginPath(); g.arc(sx, sy, S * (.1 + Math.sin(t * 4) * .02), 0, 7); g.fill();
+    if (cursor >= 0) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.strokeRect(X(cursor % p.w) - S*.45, Y(Math.floor(cursor / p.w)) - S*.45, S*.9, S*.9); }
+    g.fillStyle = col;
+    for (const s of sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt; g.globalAlpha = Math.max(0, s.life);
+      g.beginPath(); g.arc(X(s.x), Y(s.y), 1 + s.life * 2.5, 0, 7); g.fill(); }
+    g.globalAlpha = 1; sparks = sparks.filter(s => s.life > 0);
+    requestAnimationFrame(draw);
+  }
+  load(n);
+  modal('<h2>Prism Shift</h2><p>Turn the mirrors to guide the laser through every crystal. Tap a mirror, or use arrow keys and Space. No timer, no lives.</p>', [['▶ Play', close, true]]);
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
